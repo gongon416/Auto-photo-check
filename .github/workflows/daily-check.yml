@@ -1,8 +1,14 @@
-
 name: check
-on: [workflow_dispatch]
+on:
+  schedule:
+    - cron: '0 10 * * *'
+  workflow_dispatch:
 jobs:
-  c:
+  check:
     runs-on: ubuntu-latest
     steps:
-      - run: echo ok
+      - uses: actions/checkout@v4
+      - run: |
+          echo "開始檢查相片"
+          ls -R
+          echo "完成"
