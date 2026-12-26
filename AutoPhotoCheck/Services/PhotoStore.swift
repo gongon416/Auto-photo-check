@@ -224,7 +224,7 @@ final class PhotoStore: ObservableObject {
             for (idx, item) in targets.enumerated() {
                 if Task.isCancelled { break }
 
-                if let data = await service.fetchImageData(for: item.asset, version: .current) {
+                if let data = await service.fetchThumbnailData(for: item.asset) {
                     let fp = await Task.detached(priority: .userInitiated) {
                         PhotoHashService.computeFingerprint(
                             from: data,

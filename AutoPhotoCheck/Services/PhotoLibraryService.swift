@@ -139,7 +139,9 @@ final class PhotoLibraryService {
                 month = 0
             }
 
-            let filename = Self.originalFilename(for: asset)
+            // Do NOT call PHAssetResource.assetResources per asset here:
+            // on a large library that makes initial load appear stuck at 0.
+            let filename = ""
             let source = Self.detectSource(
                 asset: asset,
                 filename: filename,
@@ -223,6 +225,24 @@ final class PhotoLibraryService {
                 guard !resumed else { return }
                 resumed = true
                 continuation.resume(returning: data)
+            }
+        }
+    }
+
+    /// Small thumbnail data for hashing. Avoids downloading full-size / iCloud originals during scan.
+    func fetchThumbnailData(for asset: PHAsset, maxPixel: CGFloat = 128) async -> Data? {
+        await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .fast
+            options.isNetworkAccessAllowed = true
+            options.isSynchronous = false
+            let lock = NSLock(); var resumed = false
+            imageManager.requestImage(for: asset, targetSize: CGSize(width: maxPixel, height: maxPixel), contentMode: .aspectFit, options: options) { image, info in
+                if ((info?[PHImageResultIsDegradedKey] as? Bool) ?? false) { return }
+                lock.lock(); defer { lock.unlock() }
+                guard !resumed else { return }; resumed = true
+                continuation.resume(returning: image?.jpegData(compressionQuality: 0.8))
             }
         }
     }
