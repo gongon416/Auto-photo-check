@@ -16,12 +16,15 @@ struct DateSelectionView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         headerView
-
                         if store.isLoadingLibrary {
                             loadingCard
                         } else if store.allLibraryItems.isEmpty {
                             emptyLibraryCard
                         } else {
+                            if store.hasSavedResults {
+                                savedResultsButton
+                            }
+                            albumsSection
                             yearsSection
                             monthsSection
                         }
@@ -30,8 +33,6 @@ struct DateSelectionView: View {
                     .padding(.top, 16)
                     .padding(.bottom, 24)
                 }
-
-                // Big confirm button showing total matching photos
                 VStack(spacing: 12) {
                     confirmScanButton
                     bottomBar
@@ -40,9 +41,7 @@ struct DateSelectionView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 12)
                 .background(.ultraThinMaterial)
-                .overlay(alignment: .top) {
-                    Divider()
-                }
+                .overlay(alignment: .top) { Divider() }
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
@@ -64,10 +63,74 @@ struct DateSelectionView: View {
         }
     }
 
+    private var savedResultsButton: some View {
+        Button {
+            store.continueSavedResults()
+        } label: {
+            HStack {
+                Image(systemName: "clock.arrow.circlepath")
+                Text("繼續上次結果（\(store.savedResultCount) 張）")
+                    .font(.system(size: 16, weight: .bold))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .opacity(0.7)
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 16)
+            .frame(height: 52)
+            .background(Color.green, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var albumsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("相簿 / Folder")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    albumChip(title: "全部相片", count: store.allLibraryItems.count, isSelected: store.selectedAlbumID == nil) {
+                        store.selectAlbum(nil)
+                    }
+                    ForEach(store.availableAlbums) { album in
+                        albumChip(title: album.title, count: album.count, isSelected: store.selectedAlbumID == album.id) {
+                            store.selectAlbum(album.id)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(14)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func albumChip(title: String, count: Int, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                Text("\(count) 張")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .opacity(isSelected ? 0.88 : 0.65)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                isSelected ? Color.accentColor : Color(uiColor: .tertiarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var loadingCard: some View {
         VStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.large)
+            ProgressView().controlSize(.large)
             Text("讀取相簿中…")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.secondary)
@@ -99,7 +162,6 @@ struct DateSelectionView: View {
             Text("年份")
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.secondary)
-
             LazyVGrid(columns: yearColumns, spacing: 8) {
                 ForEach(store.availableYears) { entry in
                     let isSelected = store.selectedYears.contains(entry.year)
@@ -134,7 +196,6 @@ struct DateSelectionView: View {
             Text("月份")
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.secondary)
-
             LazyVGrid(columns: monthColumns, spacing: 8) {
                 ForEach(store.availableMonthCountsForStart) { entry in
                     let isSelected = store.selectedMonths.contains(entry.month)
@@ -197,10 +258,7 @@ struct DateSelectionView: View {
                     .foregroundStyle(Color.primary)
             }
             .buttonStyle(.plain)
-
             Spacer()
-
-            // Medium-sized 「清空重來」 button
             Button {
                 Task { await store.resetAll() }
             } label: {
