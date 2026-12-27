@@ -11,16 +11,14 @@ enum PhotoSource: String, CaseIterable, Identifiable {
     case screenshot = "Screenshot"
     case whatsapp = "WhatsApp"
     case signal = "Signal"
-
     var id: String { rawValue }
 }
 
-enum DetectedSource: String {
+enum DetectedSource: String, Codable {
     case screenshot
     case whatsapp
     case signal
     case other
-
     func matches(_ filter: PhotoSource) -> Bool {
         switch filter {
         case .all: return true
@@ -34,7 +32,6 @@ enum DetectedSource: String {
 enum DuplicateRole {
     case keep
     case delete
-
     var label: String {
         switch self {
         case .keep: return "建議保留"
@@ -43,19 +40,27 @@ enum DuplicateRole {
     }
 }
 
+struct AlbumOption: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let count: Int
+}
+
 struct LibraryPhotoItem: Identifiable {
     let id: String
     let asset: PHAsset
     let year: Int
     let month: Int
     let creationDate: Date?
+    let modificationDate: Date?
     let pixelWidth: Int
     let pixelHeight: Int
     let source: DetectedSource
     let filename: String
+    let albumIDs: Set<String>
 }
 
-struct PhotoFingerprint {
+struct PhotoFingerprint: Codable {
     let sha256: String
     let dataSize: Int
     let hasPerceptual: Bool
@@ -71,7 +76,6 @@ struct ScannedPhoto: Identifiable {
     let id: String
     let item: LibraryPhotoItem
     let fingerprint: PhotoFingerprint
-
     var asset: PHAsset { item.asset }
     var year: Int { item.year }
     var month: Int { item.month }
