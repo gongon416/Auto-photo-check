@@ -14,6 +14,101 @@ final class PhotoStore: ObservableObject {
 
     // Library index
     @Published var allLibraryItems: [LibraryPhotoItem] = []
+    @Published var availableAlbums: [AlbumOption] = []
+    @Published var selectedAlbumID: String? = nil
+    @Published var savedResultCount: Int = 0
+    var hasSavedResults: Bool { savedResultCount > 0 }
+
+    // Saved scan cache (fingerprints + last result set)
+    private struct CachedEntry: Codable {
+        let modificationDate: Date?
+        let fingerprint: PhotoFingerprint
+    }
+    private struct SavedScanState: Codable {
+        var photoIDs: [String]
+        var selectedYears: [Int]
+        var selectedMonths: [Int]
+        var selectedAlbumID: String?
+        var savedAt: Date
+    }
+    private var fingerprintCache: [String: CachedEntry] = [:]
+    private var savedState: SavedScanState?
+
+    init() {
+        loadCacheFromDisk()
+    }
+
+    private var cacheDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("AutoPhotoCheck", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    private var cacheFileURL: URL { cacheDirectory.appendingPathComponent("fingerprint-cache.json") }
+    private var savedStateFileURL: URL { cacheDirectory.appendingPathComponent("saved-scan.json") }
+
+    private func loadCacheFromDisk() {
+        if let data = try? Data(contentsOf: cacheFileURL),
+           let decoded = try? JSONDecoder().decode([String: CachedEntry].self, from: data) {
+            fingerprintCache = decoded
+        }
+        if let data = try? Data(contentsOf: savedStateFileURL),
+           let decoded = try? JSONDecoder().decode(SavedScanState.self, from: data) {
+            savedState = decoded
+        }
+    }
+
+    private func saveCacheToDisk() {
+        let cache = fingerprintCache
+        let state = savedState
+        let cacheURL = cacheFileURL
+        let stateURL = savedStateFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(cache) {
+                try? data.write(to: cacheURL, options: .atomic)
+            }
+            if let state, let data = try? JSONEncoder().encode(state) {
+                try? data.write(to: stateURL, options: .atomic)
+            }
+        }
+    }
+
+    private func clearSavedScan() {
+        fingerprintCache = [:]
+        savedState = nil
+        savedResultCount = 0
+        try? FileManager.default.removeItem(at: cacheFileURL)
+        try? FileManager.default.removeItem(at: savedStateFileURL)
+    }
+
+    func selectAlbum(_ albumID: String?) {
+        selectedAlbumID = albumID
+        selectedYears = Set(albumFilteredItems.map(\.year).filter { $0 > 0 })
+        selectedMonths = Set(1...12)
+    }
+
+    func continueSavedResults() {
+        guard let state = savedState else { return }
+        selectedAlbumID = state.selectedAlbumID
+        selectedYears = Set(state.selectedYears)
+        selectedMonths = Set(state.selectedMonths)
+        let wanted = Set(state.photoIDs)
+        scannedPhotos = allLibraryItems.compactMap { item in
+            guard wanted.contains(item.id),
+                  let entry = fingerprintCache[item.id],
+                  entry.modificationDate == item.modificationDate else { return nil }
+            return ScannedPhoto(id: item.id, item: item, fingerprint: entry.fingerprint)
+        }
+        guard !scannedPhotos.isEmpty else {
+            savedResultCount = 0
+            return
+        }
+        activeSource = .all
+        similarity = 0
+        recomputeGroups(resetSelection: true)
+        screen = .results
+    }
 
     // Start screen & results filter selections (years & months)
     @Published var selectedYears: Set<Int> = []
@@ -45,9 +140,14 @@ final class PhotoStore: ObservableObject {
 
     // MARK: - Derived Year/Month Counts
 
+    var albumFilteredItems: [LibraryPhotoItem] {
+        guard let selectedAlbumID else { return allLibraryItems }
+        return allLibraryItems.filter { $0.albumIDs.contains(selectedAlbumID) }
+    }
+
     var availableYears: [YearCount] {
         var counts: [Int: Int] = [:]
-        for item in allLibraryItems where item.year > 0 {
+        for item in albumFilteredItems where item.year > 0 {
             counts[item.year, default: 0] += 1
         }
         return counts.keys.sorted(by: >).map { YearCount(year: $0, count: counts[$0] ?? 0) }
@@ -59,7 +159,7 @@ final class PhotoStore: ObservableObject {
 
     var availableMonthCountsForStart: [MonthCount] {
         var counts = [Int](repeating: 0, count: 13)
-        for item in allLibraryItems {
+        for item in albumFilteredItems {
             if item.year == 0 || selectedYears.contains(item.year) {
                 if item.month >= 1 && item.month <= 12 {
                     counts[item.month] += 1
@@ -70,7 +170,7 @@ final class PhotoStore: ObservableObject {
     }
 
     var matchingLibraryItems: [LibraryPhotoItem] {
-        allLibraryItems.filter { item in
+        albumFilteredItems.filter { item in
             if item.year == 0 {
                 return !selectedYears.isEmpty && !selectedMonths.isEmpty
             }
@@ -153,8 +253,27 @@ final class PhotoStore: ObservableObject {
         }.value
 
         allLibraryItems = items
+        let titles = service.fetchAlbumTitles()
+        var albumCounts: [String: Int] = [:]
+        for item in items {
+            for albumID in item.albumIDs where titles[albumID] != nil {
+                albumCounts[albumID, default: 0] += 1
+            }
+        }
+        availableAlbums = albumCounts.compactMap { albumID, count in
+            titles[albumID].map { AlbumOption(id: albumID, title: $0, count: count) }
+        }.sorted { $0.count > $1.count }
+        if let selectedAlbumID, titles[selectedAlbumID] == nil {
+            self.selectedAlbumID = nil
+        }
+        if let state = savedState {
+            let present = Set(items.map(\.id))
+            savedResultCount = state.photoIDs.filter { present.contains($0) && fingerprintCache[$0] != nil }.count
+        } else {
+            savedResultCount = 0
+        }
         if resetDateSelection {
-            selectedYears = Set(items.map(\.year).filter { $0 > 0 })
+            selectedYears = Set(albumFilteredItems.map(\.year).filter { $0 > 0 })
             selectedMonths = Set(1...12)
         } else {
             let existingYears = Set(items.map(\.year).filter { $0 > 0 })
@@ -224,7 +343,10 @@ final class PhotoStore: ObservableObject {
             for (idx, item) in targets.enumerated() {
                 if Task.isCancelled { break }
 
-                if let data = await service.fetchThumbnailData(for: item.asset) {
+                if let entry = fingerprintCache[item.id],
+                   entry.modificationDate == item.modificationDate {
+                    results.append(ScannedPhoto(id: item.id, item: item, fingerprint: entry.fingerprint))
+                } else if let data = await service.fetchImageData(for: item.asset, version: .current) {
                     let fp = await Task.detached(priority: .userInitiated) {
                         PhotoHashService.computeFingerprint(
                             from: data,
@@ -232,7 +354,13 @@ final class PhotoStore: ObservableObject {
                             pixelHeight: item.pixelHeight
                         )
                     }.value
+                    fingerprintCache[item.id] = CachedEntry(modificationDate: item.modificationDate, fingerprint: fp)
                     results.append(ScannedPhoto(id: item.id, item: item, fingerprint: fp))
+                }
+                if (idx + 1) % 100 == 0 {
+                    savedState = SavedScanState(photoIDs: results.map(\.id), selectedYears: Array(selectedYears), selectedMonths: Array(selectedMonths), selectedAlbumID: selectedAlbumID, savedAt: Date())
+                    savedResultCount = results.count
+                    saveCacheToDisk()
                 }
 
                 busyProgress = Double(idx + 1) / Double(total)
@@ -243,7 +371,16 @@ final class PhotoStore: ObservableObject {
             isBusy = false
             scanTask = nil
 
+            if !results.isEmpty {
+                savedState = SavedScanState(photoIDs: results.map(\.id), selectedYears: Array(selectedYears), selectedMonths: Array(selectedMonths), selectedAlbumID: selectedAlbumID, savedAt: Date())
+                savedResultCount = results.count
+            }
+            saveCacheToDisk()
+
             if cancelled {
+                if !results.isEmpty {
+                    showToast("已停止，掃咗嘅 \(results.count) 張已儲存")
+                }
                 return
             }
 
@@ -306,10 +443,6 @@ final class PhotoStore: ObservableObject {
 
     func backToAlbumSelection() async {
         cancelActiveTask()
-        scannedPhotos = []
-        groups = []
-        roleById = [:]
-        selectedIds = []
         activeSource = .all
         similarity = 0
         screen = .dateSelection
@@ -318,6 +451,8 @@ final class PhotoStore: ObservableObject {
 
     func resetAll() async {
         cancelActiveTask()
+        clearSavedScan()
+        selectedAlbumID = nil
         scannedPhotos = []
         groups = []
         roleById = [:]
@@ -355,6 +490,12 @@ final class PhotoStore: ObservableObject {
             scannedPhotos.removeAll { deletedIDs.contains($0.id) }
             allLibraryItems.removeAll { deletedIDs.contains($0.id) }
             selectedIds.subtract(deletedIDs)
+            if var state = savedState {
+                state.photoIDs.removeAll { deletedIDs.contains($0) }
+                savedState = state
+                savedResultCount = state.photoIDs.count
+                saveCacheToDisk()
+            }
             recomputeGroups(resetSelection: false)
             showToast("已備份並刪除 \(count) 張")
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {

@@ -83,15 +83,31 @@ final class PhotoLibraryService {
         return items
     }
 
+    func fetchAlbumTitles() -> [String: String] {
+        var titles: [String: String] = [:]
+        for type in [PHAssetCollectionType.album, .smartAlbum] {
+            let albums = PHAssetCollection.fetchAssetCollections(with: type, subtype: .any, options: nil)
+            albums.enumerateObjects { collection, _, _ in
+                guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !title.isEmpty, title != Self.backupAlbumName else { return }
+                titles[collection.localIdentifier] = title
+            }
+        }
+        return titles
+    }
+
     func fetchAllLibraryPhotos() -> [LibraryPhotoItem] {
         // Index album memberships so we can detect WhatsApp / Signal albums and exclude Duplicate Backup
         var backupAssetIDs = Set<String>()
         var whatsappAssetIDs = Set<String>()
         var signalAssetIDs = Set<String>()
         var screenshotAlbumIDs = Set<String>()
+        var albumIDsByAsset: [String: Set<String>] = [:]
 
         let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
-        userAlbums.enumerateObjects { collection, _, _ in
+        let smartAlbums = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .any, options: nil)
+        for albums in [userAlbums, smartAlbums] {
+        albums.enumerateObjects { collection, _, _ in
             guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !title.isEmpty else { return }
             let lower = title.lowercased()
@@ -101,7 +117,6 @@ final class PhotoLibraryService {
             let isSignal = lower.contains("signal")
             let isScreenshot = lower.contains("screenshot") || title.contains("螢幕截圖") || title.contains("截圖")
 
-            guard isBackup || isWA || isSignal || isScreenshot else { return }
             let assets = PHAsset.fetchAssets(in: collection, options: nil)
             assets.enumerateObjects { asset, _, _ in
                 let id = asset.localIdentifier
@@ -109,7 +124,11 @@ final class PhotoLibraryService {
                 if isWA { whatsappAssetIDs.insert(id) }
                 if isSignal { signalAssetIDs.insert(id) }
                 if isScreenshot { screenshotAlbumIDs.insert(id) }
+                if !isBackup {
+                    albumIDsByAsset[id, default: []].insert(collection.localIdentifier)
+                }
             }
+        }
         }
 
         let options = PHFetchOptions()
@@ -139,9 +158,7 @@ final class PhotoLibraryService {
                 month = 0
             }
 
-            // Do NOT call PHAssetResource.assetResources per asset here:
-            // on a large library that makes initial load appear stuck at 0.
-            let filename = ""
+            let filename = Self.originalFilename(for: asset)
             let source = Self.detectSource(
                 asset: asset,
                 filename: filename,
@@ -156,10 +173,12 @@ final class PhotoLibraryService {
                 year: year,
                 month: month,
                 creationDate: date,
+                modificationDate: asset.modificationDate,
                 pixelWidth: asset.pixelWidth,
                 pixelHeight: asset.pixelHeight,
                 source: source,
-                filename: filename
+                filename: filename,
+                albumIDs: albumIDsByAsset[id] ?? []
             ))
         }
 
@@ -225,24 +244,6 @@ final class PhotoLibraryService {
                 guard !resumed else { return }
                 resumed = true
                 continuation.resume(returning: data)
-            }
-        }
-    }
-
-    /// Small thumbnail data for hashing. Avoids downloading full-size / iCloud originals during scan.
-    func fetchThumbnailData(for asset: PHAsset, maxPixel: CGFloat = 128) async -> Data? {
-        await withCheckedContinuation { continuation in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .fast
-            options.isNetworkAccessAllowed = true
-            options.isSynchronous = false
-            let lock = NSLock(); var resumed = false
-            imageManager.requestImage(for: asset, targetSize: CGSize(width: maxPixel, height: maxPixel), contentMode: .aspectFit, options: options) { image, info in
-                if ((info?[PHImageResultIsDegradedKey] as? Bool) ?? false) { return }
-                lock.lock(); defer { lock.unlock() }
-                guard !resumed else { return }; resumed = true
-                continuation.resume(returning: image?.jpegData(compressionQuality: 0.8))
             }
         }
     }
