@@ -1,85 +1,49 @@
+
 import SwiftUI
 
 struct ContentView: View {
-    @ObservedObject var store: PhotoStore
-
+    @StateObject private var store = PhotoStore()
     var body: some View {
         ZStack {
             Group {
-                switch store.screen {
-                case .dateSelection:
-                    DateSelectionView(store: store)
-                case .results:
+                if store.screen == .results {
                     ResultsView(store: store)
+                } else {
+                    DateSelectionView(store: store)
                 }
             }
-
-            // Busy progress overlay (scan / backup / delete / restore)
             if store.isBusy {
-                ZStack {
-                    Color.black.opacity(0.32)
-                        .ignoresSafeArea()
-
-                    VStack(spacing: 14) {
-                        ProgressView(value: store.busyProgress, total: 1.0)
-                            .progressViewStyle(.linear)
-                            .tint(.accentColor)
-                            .frame(width: 220)
-
-                        Text(store.busyTitle)
-                            .font(.system(size: 15, weight: .semibold))
-                            .multilineTextAlignment(.center)
-
-                        if store.busyTitle.hasPrefix("掃描中") {
-                            Button("停止") {
-                                store.cancelActiveTask()
-                            }
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 2)
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 22)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .shadow(radius: 16)
+                Color.black.opacity(0.35).ignoresSafeArea()
+                VStack(spacing: 14) {
+                    ProgressView(value: store.busyProgress)
+                        .frame(width: 220)
+                    Text(store.busyTitle).font(.system(size: 15, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                    Button("停止") { store.cancelActiveTask() }
+                        .font(.system(size: 14, weight: .semibold))
                 }
-                .transition(.opacity)
+                .padding(24)
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.horizontal, 40)
             }
-
-            // Toast notification
-            if let message = store.toastMessage {
+            if let toast = store.toastMessage {
                 VStack {
                     Spacer()
-                    Text(message)
-                        .font(.system(size: 14, weight: .semibold))
+                    Text(toast).font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(Color.black.opacity(0.82), in: Capsule())
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.86), in: Capsule())
-                        .padding(.bottom, 86)
+                        .padding(.bottom, 90)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .allowsHitTesting(false)
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: store.isBusy)
-        .animation(.easeInOut(duration: 0.2), value: store.toastMessage)
-        .sheet(isPresented: $store.showRestoreSheet) {
-            RestoreSheetView(store: store)
-        }
+        .task { await store.onLaunch() }
         .alert("提示", isPresented: Binding(
             get: { store.alertMessage != nil },
-            set: { if !$0 { store.alertMessage = nil } }
-        )) {
-            Button("好", role: .cancel) {
-                store.alertMessage = nil
-            }
+            set: { if !$0 { store.alertMessage = nil } })) {
+            Button("好", role: .cancel) { store.alertMessage = nil }
         } message: {
             Text(store.alertMessage ?? "")
-        }
-        .task {
-            await store.onLaunch()
         }
     }
 }
