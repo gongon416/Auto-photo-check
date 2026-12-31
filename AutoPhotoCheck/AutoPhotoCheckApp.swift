@@ -6,7 +6,7 @@ struct AutoPhotoCheckApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView(store: store)
+            ContentView()
         }
     }
 }
