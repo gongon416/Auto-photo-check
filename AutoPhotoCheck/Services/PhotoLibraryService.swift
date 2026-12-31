@@ -38,150 +38,71 @@ final class PhotoLibraryService {
         await PHPhotoLibrary.requestAuthorization(for: .readWrite)
     }
 
-    func fetchBackupAlbum() -> PHAssetCollection? {
-        let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "localizedTitle == %@", Self.backupAlbumName)
-        let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: options)
-        return collections.firstObject
+    func fetchAlbumOptions() -> [AlbumOption] {
+        var result:[AlbumOption]=[]
+        let opts=PHFetchOptions(); opts.predicate=NSPredicate(format:"mediaType == %d",PHAssetMediaType.image.rawValue)
+        let albums=PHAssetCollection.fetchAssetCollections(with:.album,subtype:.any,options:nil)
+        albums.enumerateObjects{collection,_,_ in
+            guard let title=collection.localizedTitle?.trimmingCharacters(in:.whitespacesAndNewlines),!title.isEmpty,title != Self.backupAlbumName else{return}
+            let count=PHAsset.fetchAssets(in:collection,options:opts).count
+            if count>0{result.append(AlbumOption(id:collection.localIdentifier,title:title,count:count))}
+        }
+        return result.sorted{$0.count>$1.count}
     }
-
-    func ensureBackupAlbum() async throws -> PHAssetCollection {
-        if let existing = fetchBackupAlbum() {
-            return existing
-        }
-
-        var placeholderID: String?
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: Self.backupAlbumName)
-            placeholderID = request.placeholderForCreatedAssetCollection.localIdentifier
-        }
-
-        if let id = placeholderID {
-            let fetched = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil)
-            if let created = fetched.firstObject {
-                return created
-            }
-        }
-        if let fallback = fetchBackupAlbum() {
-            return fallback
-        }
-        throw PhotoLibraryError.backupAlbumUnavailable
+    func totalPhotoCount()->Int{
+        let opts=PHFetchOptions(); opts.predicate=NSPredicate(format:"mediaType == %d",PHAssetMediaType.image.rawValue)
+        return PHAsset.fetchAssets(with:.image,options:opts).count
     }
-
-    func fetchBackupAssets() -> [BackupItem] {
-        guard let album = fetchBackupAlbum() else { return [] }
-        let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-
-        let result = PHAsset.fetchAssets(in: album, options: options)
-        var items: [BackupItem] = []
-        items.reserveCapacity(result.count)
-        result.enumerateObjects { asset, _, _ in
-            items.append(BackupItem(id: asset.localIdentifier, asset: asset, creationDate: asset.creationDate))
+    private func ids(inAlbumsMatching needle:String)->Set<String>{
+        var ids=Set<String>()
+        let albums=PHAssetCollection.fetchAssetCollections(with:.album,subtype:.any,options:nil)
+        albums.enumerateObjects{collection,_,_ in
+            guard let title=collection.localizedTitle?.lowercased(),title.contains(needle) else{return}
+            PHAsset.fetchAssets(in:collection,options:nil).enumerateObjects{a,_,_ in ids.insert(a.localIdentifier)}
+        }
+        return ids
+    }
+    // Load ONLY the chosen album (nil = all). No filename lookup.
+    func fetchItems(albumID:String?)->[LibraryPhotoItem]{
+        var albumTitle=""
+        var fetched:PHFetchResult<PHAsset>
+        let opts=PHFetchOptions(); opts.predicate=NSPredicate(format:"mediaType == %d",PHAssetMediaType.image.rawValue)
+        opts.sortDescriptors=[NSSortDescriptor(key:"creationDate",ascending:false)]
+        if let albumID,let col=PHAssetCollection.fetchAssetCollections(withLocalIdentifiers:[albumID],options:nil).firstObject{
+            albumTitle=col.localizedTitle?.lowercased() ?? ""
+            fetched=PHAsset.fetchAssets(in:col,options:opts)
+        }else{
+            fetched=PHAsset.fetchAssets(with:.image,options:opts)
+        }
+        let isAll = albumID==nil
+        let waIDs=isAll ? ids(inAlbumsMatching:"whatsapp") : []
+        let sigIDs=isAll ? ids(inAlbumsMatching:"signal") : []
+        let dlIDs=isAll ? (ids(inAlbumsMatching:"download").union(ids(inAlbumsMatching:"下載"))) : []
+        let backupIDs=isAll ? ids(inAlbumsMatching:Self.backupAlbumName.lowercased()) : []
+        let cal=Calendar.current; var items:[LibraryPhotoItem]=[]; items.reserveCapacity(fetched.count)
+        fetched.enumerateObjects{asset,_,_ in
+            let id=asset.localIdentifier
+            if backupIDs.contains(id){return}
+            var y=0,m=0
+            if let d=asset.creationDate{let c=cal.dateComponents([.year,.month],from:d);y=c.year ?? 0;m=c.month ?? 0}
+            let source:DetectedSource
+            if asset.mediaSubtypes.contains(.photoScreenshot)||albumTitle.contains("screenshot")||albumTitle.contains("截圖"){source=.screenshot}
+            else if albumTitle.contains("whatsapp")||waIDs.contains(id){source=.whatsapp}
+            else if albumTitle.contains("signal")||sigIDs.contains(id){source=.signal}
+            else if albumTitle.contains("download")||albumTitle.contains("下載")||dlIDs.contains(id){source=.download}
+            else{source=.camera}
+            items.append(LibraryPhotoItem(id:id,asset:asset,year:y,month:m,creationDate:asset.creationDate,modificationDate:asset.modificationDate,pixelWidth:asset.pixelWidth,pixelHeight:asset.pixelHeight,source:source,filename:"",albumIDs:albumID.map{[$0]} ?? []))
         }
         return items
     }
-
-    func fetchAlbumTitles() -> [String: String] {
-        var titles: [String: String] = [:]
-        for type in [PHAssetCollectionType.album, .smartAlbum] {
-            let albums = PHAssetCollection.fetchAssetCollections(with: type, subtype: .any, options: nil)
-            albums.enumerateObjects { collection, _, _ in
-                guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !title.isEmpty, title != Self.backupAlbumName else { return }
-                titles[collection.localIdentifier] = title
-            }
+    func fetchItems(ids:[String])->[LibraryPhotoItem]{
+        let fetched=PHAsset.fetchAssets(withLocalIdentifiers:ids,options:nil)
+        let cal=Calendar.current; var items:[LibraryPhotoItem]=[]
+        fetched.enumerateObjects{asset,_,_ in
+            var y=0,m=0
+            if let d=asset.creationDate{let c=cal.dateComponents([.year,.month],from:d);y=c.year ?? 0;m=c.month ?? 0}
+            items.append(LibraryPhotoItem(id:asset.localIdentifier,asset:asset,year:y,month:m,creationDate:asset.creationDate,modificationDate:asset.modificationDate,pixelWidth:asset.pixelWidth,pixelHeight:asset.pixelHeight,source:asset.mediaSubtypes.contains(.photoScreenshot) ? .screenshot : .camera,filename:"",albumIDs:[]))
         }
-        return titles
-    }
-
-    func fetchAllLibraryPhotos() -> [LibraryPhotoItem] {
-        // Index album memberships so we can detect WhatsApp / Signal albums and exclude Duplicate Backup
-        var backupAssetIDs = Set<String>()
-        var whatsappAssetIDs = Set<String>()
-        var signalAssetIDs = Set<String>()
-        var screenshotAlbumIDs = Set<String>()
-        var albumIDsByAsset: [String: Set<String>] = [:]
-
-        let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
-        let smartAlbums = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .any, options: nil)
-        for albums in [userAlbums, smartAlbums] {
-        albums.enumerateObjects { collection, _, _ in
-            guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !title.isEmpty else { return }
-            let lower = title.lowercased()
-
-            let isBackup = (title == Self.backupAlbumName)
-            let isWA = lower.contains("whatsapp")
-            let isSignal = lower.contains("signal")
-            let isScreenshot = lower.contains("screenshot") || title.contains("螢幕截圖") || title.contains("截圖")
-
-            let assets = PHAsset.fetchAssets(in: collection, options: nil)
-            assets.enumerateObjects { asset, _, _ in
-                let id = asset.localIdentifier
-                if isBackup { backupAssetIDs.insert(id) }
-                if isWA { whatsappAssetIDs.insert(id) }
-                if isSignal { signalAssetIDs.insert(id) }
-                if isScreenshot { screenshotAlbumIDs.insert(id) }
-                if !isBackup {
-                    albumIDsByAsset[id, default: []].insert(collection.localIdentifier)
-                }
-            }
-        }
-        }
-
-        let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-
-        let fetched = PHAsset.fetchAssets(with: .image, options: options)
-        let calendar = Calendar.current
-        var items: [LibraryPhotoItem] = []
-        items.reserveCapacity(fetched.count)
-
-        fetched.enumerateObjects { asset, _, _ in
-            let id = asset.localIdentifier
-            if backupAssetIDs.contains(id) {
-                return
-            }
-
-            let date = asset.creationDate
-            let year: Int
-            let month: Int
-            if let date = date {
-                let comps = calendar.dateComponents([.year, .month], from: date)
-                year = comps.year ?? 0
-                month = comps.month ?? 0
-            } else {
-                year = 0
-                month = 0
-            }
-
-            let filename = Self.originalFilename(for: asset)
-            let source = Self.detectSource(
-                asset: asset,
-                filename: filename,
-                inWhatsAppAlbum: whatsappAssetIDs.contains(id),
-                inSignalAlbum: signalAssetIDs.contains(id),
-                inScreenshotAlbum: screenshotAlbumIDs.contains(id)
-            )
-
-            items.append(LibraryPhotoItem(
-                id: id,
-                asset: asset,
-                year: year,
-                month: month,
-                creationDate: date,
-                modificationDate: asset.modificationDate,
-                pixelWidth: asset.pixelWidth,
-                pixelHeight: asset.pixelHeight,
-                source: source,
-                filename: filename,
-                albumIDs: albumIDsByAsset[id] ?? []
-            ))
-        }
-
         return items
     }
 
@@ -214,7 +135,7 @@ final class PhotoLibraryService {
         if matchesRegex(lower, pattern: #"screenshot|screen[-_\s]?shot|screencap|screen[-_\s]?cap|螢幕截圖|截圖|屏幕截图"#) {
             return .screenshot
         }
-        return .other
+        return .camera
     }
 
     private static func matchesRegex(_ text: String, pattern: String) -> Bool {
@@ -381,94 +302,31 @@ final class PhotoLibraryService {
 
     // MARK: - Backup (Real Copy + Verify) -> Then Delete Originals
 
-    func backupAndDelete(
-        assets: [PHAsset],
-        progress: @escaping (Int, Int, String) -> Void
-    ) async throws -> Int {
-        guard !assets.isEmpty else { return 0 }
 
-        let album = try await ensureBackupAlbum()
-        let originalIDs = Set(assets.map(\.localIdentifier))
-        var createdCopyIDs: [String] = []
-        createdCopyIDs.reserveCapacity(assets.count)
-
-        for (index, asset) in assets.enumerated() {
-            progress(index, assets.count, "備份副本中 \(index + 1) / \(assets.count)…")
-            let copyID = try await createRealCopy(of: asset, addToAlbum: album)
-            createdCopyIDs.append(copyID)
-        }
-
-        // Verify EVERY backup copy exists as a DISTINCT asset AND is inside "Duplicate Backup"
-        progress(assets.count, assets.count, "驗證備份副本…")
-        let distinctCopyIDs = createdCopyIDs.filter { !originalIDs.contains($0) }
-        let fetchedCopies = PHAsset.fetchAssets(withLocalIdentifiers: distinctCopyIDs, options: nil)
-
-        var verifiedInAlbumIDs = Set<String>()
-        if let refreshedAlbum = fetchBackupAlbum() {
-            let albumAssets = PHAsset.fetchAssets(in: refreshedAlbum, options: nil)
-            albumAssets.enumerateObjects { a, _, _ in
-                verifiedInAlbumIDs.insert(a.localIdentifier)
+    // MARK: - Backup folder support
+    func exportOriginal(asset: PHAsset, to destination: URL) async -> Bool {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = resources.first(where: { $0.type == .photo }) ??
+                resources.first(where: { $0.type == .fullSizePhoto }) ??
+                resources.first(where: { $0.type == .alternatePhoto }) else { return false }
+        let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = true
+        return await withCheckedContinuation { continuation in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: destination, options: options) { error in
+                continuation.resume(returning: error == nil && FileManager.default.fileExists(atPath: destination.path))
             }
         }
-
-        let verifiedCount = distinctCopyIDs.filter { verifiedInAlbumIDs.contains($0) }.count
-        guard fetchedCopies.count == assets.count, verifiedCount == assets.count else {
-            throw PhotoLibraryError.backupVerificationFailed(
-                expected: assets.count,
-                verified: min(fetchedCopies.count, verifiedCount)
-            )
+    }
+    func importPhoto(fileURL: URL, creationDate: Date?) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, fileURL: fileURL, options: nil)
+            if let creationDate { request.creationDate = creationDate }
         }
-
-        // Only after full verification succeeds, delete the original assets.
-        // iOS will display its standard confirmation prompt.
-        progress(assets.count, assets.count, "等待 iOS 確認刪除…")
+    }
+    func deleteAssets(_ assets: [PHAsset]) async throws {
+        guard !assets.isEmpty else { return }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.deleteAssets(assets as NSArray)
         }
-
-        return assets.count
-    }
-
-    // MARK: - Restore (Real Copy Back to Library + Verify) -> Then Remove Backup Copies
-
-    func restoreFromBackup(
-        backupAssets: [PHAsset],
-        progress: @escaping (Int, Int, String) -> Void
-    ) async throws -> Int {
-        guard !backupAssets.isEmpty else { return 0 }
-
-        let backupIDs = Set(backupAssets.map(\.localIdentifier))
-        var restoredCopyIDs: [String] = []
-        restoredCopyIDs.reserveCapacity(backupAssets.count)
-
-        for (index, backupAsset) in backupAssets.enumerated() {
-            progress(index, backupAssets.count, "還原相片中 \(index + 1) / \(backupAssets.count)…")
-            do {
-                let newID = try await createRealCopy(of: backupAsset, addToAlbum: nil)
-                restoredCopyIDs.append(newID)
-            } catch {
-                let name = Self.originalFilename(for: backupAsset)
-                throw PhotoLibraryError.restoreCopyFailed(name.isEmpty ? "photo" : name)
-            }
-        }
-
-        // Verify all restored copies exist as distinct new assets before removing backup copies
-        progress(backupAssets.count, backupAssets.count, "驗證還原相片…")
-        let distinctRestoredIDs = restoredCopyIDs.filter { !backupIDs.contains($0) }
-        let verifiedAssets = PHAsset.fetchAssets(withLocalIdentifiers: distinctRestoredIDs, options: nil)
-        guard verifiedAssets.count == backupAssets.count else {
-            throw PhotoLibraryError.restoreVerificationFailed(
-                expected: backupAssets.count,
-                verified: verifiedAssets.count
-            )
-        }
-
-        // Remove the selected backup copies from Duplicate Backup / library
-        progress(backupAssets.count, backupAssets.count, "移除已還原嘅備份副本…")
-        try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest.deleteAssets(backupAssets as NSArray)
-        }
-
-        return backupAssets.count
     }
 }
