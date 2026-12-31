@@ -11,6 +11,8 @@ enum PhotoSource: String, CaseIterable, Identifiable {
     case screenshot = "Screenshot"
     case whatsapp = "WhatsApp"
     case signal = "Signal"
+    case download = "下載"
+    case camera = "相機"
     var id: String { rawValue }
 }
 
@@ -18,13 +20,27 @@ enum DetectedSource: String, Codable {
     case screenshot
     case whatsapp
     case signal
+    case download
+    case camera
     case other
+    var label: String {
+        switch self {
+        case .screenshot: return "Screenshot"
+        case .whatsapp: return "WhatsApp"
+        case .signal: return "Signal"
+        case .download: return "下載"
+        case .camera: return "相機"
+        case .other: return "其他"
+        }
+    }
     func matches(_ filter: PhotoSource) -> Bool {
         switch filter {
         case .all: return true
         case .screenshot: return self == .screenshot
         case .whatsapp: return self == .whatsapp
         case .signal: return self == .signal
+        case .download: return self == .download
+        case .camera: return self == .camera
         }
     }
 }
@@ -48,7 +64,9 @@ struct AlbumOption: Identifiable, Hashable {
 
 struct LibraryPhotoItem: Identifiable {
     let id: String
-    let asset: PHAsset
+    let asset: PHAsset?
+    var fileURL: URL? = nil
+    var originName: String = ""
     let year: Int
     let month: Int
     let creationDate: Date?
@@ -76,7 +94,7 @@ struct ScannedPhoto: Identifiable {
     let id: String
     let item: LibraryPhotoItem
     let fingerprint: PhotoFingerprint
-    var asset: PHAsset { item.asset }
+    var asset: PHAsset? { item.asset }
     var year: Int { item.year }
     var month: Int { item.month }
     var source: DetectedSource { item.source }
@@ -107,8 +125,19 @@ struct MonthCount: Identifiable {
     var id: Int { month }
 }
 
-struct BackupItem: Identifiable {
+struct BackupItem: Identifiable, Codable {
     let id: String
-    let asset: PHAsset
-    let creationDate: Date?
+    var fileName: String
+    var originalPath: String
+    var originKind: String // "album" or "folder"
+    var originName: String
+    var creationDate: Date?
+    var backupDate: Date
+}
+
+enum DuplicateTypeFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case exact = "完全一樣"
+    case similar = "相似"
+    var id: String { rawValue }
 }
