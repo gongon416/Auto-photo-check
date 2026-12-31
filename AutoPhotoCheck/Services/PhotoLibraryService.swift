@@ -86,11 +86,11 @@ final class PhotoLibraryService {
             var y=0,m=0
             if let d=asset.creationDate{let c=cal.dateComponents([.year,.month],from:d);y=c.year ?? 0;m=c.month ?? 0}
             let source:DetectedSource
-            if asset.mediaSubtypes.contains(.photoScreenshot)||albumTitle.contains("screenshot")||albumTitle.contains("截圖"){source=.screenshot}
-            else if albumTitle.contains("whatsapp")||waIDs.contains(id){source=.whatsapp}
-            else if albumTitle.contains("signal")||sigIDs.contains(id){source=.signal}
-            else if albumTitle.contains("download")||albumTitle.contains("下載")||dlIDs.contains(id){source=.download}
-            else{source=.camera}
+            if asset.mediaSubtypes.contains(.photoScreenshot)||albumTitle.contains("screenshot")||albumTitle.contains("截圖"){source = .screenshot}
+            else if albumTitle.contains("whatsapp")||waIDs.contains(id){source = .whatsapp}
+            else if albumTitle.contains("signal")||sigIDs.contains(id){source = .signal}
+            else if albumTitle.contains("download")||albumTitle.contains("下載")||dlIDs.contains(id){source = .download}
+            else{source = .camera}
             items.append(LibraryPhotoItem(id:id,asset:asset,year:y,month:m,creationDate:asset.creationDate,modificationDate:asset.modificationDate,pixelWidth:asset.pixelWidth,pixelHeight:asset.pixelHeight,source:source,filename:"",albumIDs:albumID.map{[$0]} ?? []))
         }
         return items
